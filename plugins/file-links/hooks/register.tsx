@@ -2,7 +2,7 @@ import { update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
 import { linkify, MAX_TRACKED, normalize, resolveFile } from './linkify'
-import type { Env, LinkStyle, Resolve, StatKind } from './linkify'
+import type { Env, LinkStyle, Options, Resolve, StatKind } from './linkify'
 
 const filesRef = { plugin: 'file-links', key: 'files' } as const
 const dirsRef = { plugin: 'file-links', key: 'dirs' } as const
@@ -19,6 +19,7 @@ const MAX_CACHE = 1000
 const FOUND_TTL_MS = 60_000
 const MISSING_TTL_MS = 10_000
 const SETTINGS_TTL_MS = 30_000
+const MAX_COPY_BUTTONS = 12
 
 type CacheEntry = { file: string | null; stamp: string; at: number }
 
@@ -51,7 +52,9 @@ const track = async ($: EngineInterface, path: string) => {
   })
 }
 
-const rewrite = async ($: EngineInterface, text: string, style: LinkStyle, collect?: (file: string) => void) => {
+type Extra = Pick<Options, 'collect' | 'outside' | 'linked'>
+
+const rewrite = async ($: EngineInterface, text: string, style: LinkStyle, extra: Extra = {}) => {
   const now = await $.clock.now()
   const current = normalize(await $.session.cwd())
   const { value: base } = await $.state.get(baseRef)
@@ -99,7 +102,7 @@ const rewrite = async ($: EngineInterface, text: string, style: LinkStyle, colle
     return file
   }
 
-  return linkify(text, { cwd, dirs, style, resolve, collect })
+  return linkify(text, { cwd, dirs, style, resolve, ...extra })
 }
 
 const folderOf = (file: string) => {
@@ -112,10 +115,12 @@ const folderOf = (file: string) => {
 const requestFolders = async ($: EngineInterface, text: string, style: LinkStyle) => {
   const outside = new Map<string, string>()
 
-  await rewrite($, text, style, file => {
-    const dir = folderOf(file)
+  await rewrite($, text, style, {
+    collect: file => {
+      const dir = folderOf(file)
 
-    outside.set(normalize(dir).toLowerCase(), dir)
+      outside.set(normalize(dir).toLowerCase(), dir)
+    },
   })
 
   if (outside.size === 0) return
@@ -195,14 +200,49 @@ export const register: Register = (on, options) => {
 
     if (!text.includes('`') && !text.includes('](')) return next(e)
 
-    try {
-      const linked = await rewrite($, text, style)
+    // Only the Desktop file pane cannot open a file outside the session folders; elsewhere it gets an absolute link.
+    const outside = e.surface === 'desktop' ? 'note' : 'link'
+    const files = new Map<string, string>()
+    let linked = text
 
-      if (linked !== text) return next({ ...e, props: { ...e.props, text: linked } })
+    try {
+      linked = await rewrite($, text, style, {
+        outside,
+        linked: file => {
+          if (files.size < MAX_COPY_BUTTONS) files.set(file.toLowerCase(), file)
+        },
+      })
     } catch {
       return next(e)
     }
 
-    return next(e)
+    const message = linked === text ? e : { ...e, props: { ...e.props, text: linked } }
+
+    if (files.size === 0) return next(message)
+
+    const { Box, Button } = $.ui.resolve(e)
+    const row = await next(message)
+
+    return (
+      <Box flexDirection="column">
+        {row}
+        <Box flexDirection="row" flexWrap="wrap" columnGap={1}>
+          {[...files.values()].map((file, i) => (
+            <Button
+              key={`copy:${i}`}
+              plain
+              dimColor
+              label={`⧉ ${file.split('/').at(-1) ?? file}`}
+              onPress={async press => {
+                const path = /^[A-Za-z]:/.test(file) ? file.replaceAll('/', '\\') : file
+                const done = await $.ui.copy({ text: path, surface: press.surface })
+
+                $.ui.toast(done.isCopied ? `Скопировано: ${path}` : 'Не удалось скопировать путь')
+              }}
+            />
+          ))}
+        </Box>
+      </Box>
+    )
   })
 }

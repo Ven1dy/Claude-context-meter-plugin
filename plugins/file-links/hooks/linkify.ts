@@ -78,8 +78,8 @@ export const relative = (from: string, to: string): string | null => {
   return [...Array<string>(a.length - common).fill('..'), ...b.slice(common)].join('/')
 }
 
-export const linkTarget = (file: string, cwd: string, style: LinkStyle) => {
-  const rel = relative(cwd, file) ?? normalize(file)
+export const linkTarget = (file: string, cwd: string, style: LinkStyle, isAbsoluteTarget = false) => {
+  const rel = isAbsoluteTarget ? normalize(file) : (relative(cwd, file) ?? normalize(file))
 
   if (style === 'percent') {
     return rel.replace(/[ ()%#?[\]]/g, c => `%${c.charCodeAt(0).toString(16).toUpperCase().padStart(2, '0')}`)
@@ -365,7 +365,17 @@ const decode = (s: string) => {
   }
 }
 
-export type Options = { cwd: string; dirs: string[]; style: LinkStyle; resolve: Resolve; collect?: (file: string) => void }
+// outside: `note` marks a file outside the session folders (the Desktop pane cannot open it), `link` links it by its absolute path.
+// linked: hears every file the text links to, rewritten or already working.
+export type Options = {
+  cwd: string
+  dirs: string[]
+  style: LinkStyle
+  resolve: Resolve
+  collect?: (file: string) => void
+  outside?: 'note' | 'link'
+  linked?: (file: string) => void
+}
 
 const inSession = (file: string, options: Options) =>
   [options.cwd, ...options.dirs].some(root => isInside(root, file))
@@ -379,13 +389,17 @@ const rewriteCode = async (piece: Extract<Piece, { type: 'code' }>, options: Opt
 
   if (file === null) return piece.raw
 
-  if (!inSession(file, options)) {
+  const isOutside = !inSession(file, options)
+
+  if (isOutside) {
     options.collect?.(file)
 
-    return `${piece.raw}${OUTSIDE_NOTE}`
+    if (options.outside !== 'link') return `${piece.raw}${OUTSIDE_NOTE}`
   }
 
-  return `[${escapeLabel(candidate.written)}](${linkTarget(file, options.cwd, options.style)})`
+  options.linked?.(file)
+
+  return `[${escapeLabel(candidate.written)}](${linkTarget(file, options.cwd, options.style, isOutside)})`
 }
 
 // A relative link the file pane already opens: it resolves from the session folder to the very file found.
@@ -405,15 +419,19 @@ const rewriteLink = async (piece: Extract<Piece, { type: 'link' }>, options: Opt
 
   if (file === null) return piece.raw
 
-  if (!inSession(file, options)) {
+  const isOutside = !inSession(file, options)
+
+  if (isOutside) {
     options.collect?.(file)
 
-    return `${piece.raw}${OUTSIDE_NOTE}`
+    if (options.outside !== 'link') return `${piece.raw}${OUTSIDE_NOTE}`
   }
 
-  if (isWorking(path, file, options)) return piece.raw
+  options.linked?.(file)
 
-  return `[${piece.label}](${linkTarget(file, options.cwd, options.style)}${piece.rest})`
+  if (isOutside ? isAbsolute(slashes(path)) : isWorking(path, file, options)) return piece.raw
+
+  return `[${piece.label}](${linkTarget(file, options.cwd, options.style, isOutside)}${piece.rest})`
 }
 
 export const linkify = async (text: string, options: Options): Promise<string> => {

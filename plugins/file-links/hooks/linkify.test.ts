@@ -157,3 +157,34 @@ test('candidates are recognized as paths', () => {
     expect([input, parseCandidate(input)?.path ?? null]).toEqual([input, path])
   }
 })
+
+const runOutside = async (text: string) => {
+  const linked: string[] = []
+  const out = await linkify(text, {
+    cwd: CWD,
+    dirs: env.dirs,
+    style: 'percent',
+    resolve: (path, mode) => resolveFile(path, env, mode),
+    outside: 'link',
+    linked: file => linked.push(file),
+  })
+
+  return { out, linked }
+}
+
+test('outside files get an absolute link where the surface opens them', async () => {
+  expect(await runOutside('`C:\\Elsewhere\\outside.txt`')).toEqual({
+    out: '[C:/Elsewhere/outside.txt](C:/Elsewhere/outside.txt)',
+    linked: ['C:/Elsewhere/outside.txt'],
+  })
+  expect((await runOutside('[x](../Другой/Промпты/5.%20Тест.md)')).out).toBe(
+    '[x](C:/Work/Другой/Промпты/5.%20Тест.md)',
+  )
+  expect((await runOutside('[x](C:/Elsewhere/outside.txt)')).out).toBe('[x](C:/Elsewhere/outside.txt)')
+})
+
+test('every linked file is reported, inside or out', async () => {
+  const { linked } = await runOutside('`src/app.ts`, [app](src/app.ts) и `C:\\Elsewhere\\outside.txt`')
+
+  expect(linked).toEqual([`${CWD}/src/app.ts`, `${CWD}/src/app.ts`, 'C:/Elsewhere/outside.txt'])
+})
