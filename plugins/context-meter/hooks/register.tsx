@@ -2,6 +2,7 @@ import { atom, read, update } from 'claude-code'
 import type { ElementTable, EngineInterface, Register, SessionContextUsage } from 'claude-code'
 
 import type { ContextFill, ContextPart, ContextParts, TurnEntry } from '../types'
+import { compactEntry, isMainCompaction } from './compact'
 
 const BAR_CELLS = 10
 const SVG_W = 96
@@ -12,6 +13,7 @@ const WARN_PERCENT = 30
 const HISTORY_COMMAND = 'context-history'
 const HISTORY_PANE = 'context-history'
 const HISTORY_TITLE = 'История контекста'
+const BTW = 'btw'
 const DELTA_W = 64
 const WIDE_W = 160
 const BLUE = '#4ea1ff'
@@ -190,28 +192,26 @@ const measureTotal = async ($: EngineInterface) => {
   return { context, total: context.breakdown?.totalTokens }
 }
 
-// Пока хук сжатия не вернулся, движок держит старую переписку, и /context считает её же.
-// Поэтому «было» снимаем до сжатия, а «стало» — когда сжатие закончилось и оценка упала.
+// /context пересчитывается не сразу после отметки сжатия: «стало» ждём, пока оценка не упадёт.
 const AFTER_MS = 1000
 const AFTER_TRIES = 5
 
-async function afterCompact($: EngineInterface, before: number | undefined, saved: number | undefined, tries = AFTER_TRIES): Promise<void> {
+async function afterCompact($: EngineInterface, before: number | undefined, tries = AFTER_TRIES): Promise<void> {
   const { context, total } = await measureTotal($)
-  const dropped = total !== undefined && before !== undefined && total < before
+  const entry = compactEntry(before, total)
 
-  if (!dropped && tries > 1) {
-    $.clock.after(AFTER_MS, () => void afterCompact($, before, saved, tries - 1).catch(() => undefined))
+  if (entry === null && tries > 1) {
+    $.clock.after(AFTER_MS, () => void afterCompact($, before, tries - 1).catch(() => undefined))
     return
   }
 
-  // Оценка так и не упала: «стало» — «было» минус то, что сжатие сберегло в переписке
-  // (tokensBefore/tokensAfter считают только её).
-  const after = dropped ? total : before !== undefined && saved ? before - saved : undefined
+  // Оценка так и не упала (сжатие ничего не сберегло): строку не пишем, полосу просто обновляем.
+  if (entry === null || entry.after === null) return refresh($)
 
-  if (before === undefined || after === undefined) return refresh($)
+  const after = entry.after
 
   // Строку в чат не пишем; сжатие видно в панели истории и в полосе над промптом.
-  await update($, turns, prev => [...prev, { text: '', before, after, compact: true as const }].slice(-TURNS_MAX))
+  await update($, turns, prev => [...prev, entry].slice(-TURNS_MAX))
 
   const next = { tokens: after, window: context.window, percent: context.window > 0 ? Math.round((after / context.window) * 100) : null }
 
@@ -378,27 +378,20 @@ export const register: Register = on => {
     return next(e)
   })
 
-  // До следующего ответа модели usage().context держит прежнюю заполненность:
-  // размер до и после сжатия берём из полной оценки /context.
-  on('session.compact', async ($, e, next) => {
-    const main = e.trigger !== 'precompute' && e.agentId === undefined
-    const before = main
-      ? await measureTotal($).then(
-          async m => m.total ?? (await read($, fill))?.tokens ?? undefined,
-          () => undefined,
-        )
-      : undefined
-    const result = await next(e)
+  // Сжатие видно по отметке compact_boundary в переписке главной сессии. Хука на session.compact
+  // нет намеренно: встроенный cc-plugin-sec-default пропускает его у пользовательских модов всегда.
+  // До следующего ответа модели заполненность держит прежнее значение — это «было»;
+  // «стало» — полная оценка /context, когда она упала.
+  on('session.append', async ($, e, next) => {
+    if (isMainCompaction(e)) {
+      const before = (await read($, fill).catch(() => null))?.tokens ?? undefined
 
-    if (main && !result.skip) {
-      const saved = result.tokensBefore !== undefined && result.tokensAfter !== undefined ? Math.max(0, result.tokensBefore - result.tokensAfter) : undefined
-
-      // «Not enough messages to compact»: сжатие ничего не сберегло — строку не пишем.
-      if (saved !== 0) $.clock.after(AFTER_MS, () => void afterCompact($, before, saved).catch(() => undefined))
+      $.clock.after(AFTER_MS, () => void afterCompact($, before).catch(() => undefined))
     }
 
-    return result
-  })
+    return next(e)
+    // Ошибка мода не должна стоить строки переписки: строка уходит дальше как есть.
+  }).catch(($, e, next) => next(e))
 
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     if (e.props.hasSurvey) return next(e)
@@ -431,6 +424,23 @@ export const register: Register = on => {
       const opened = await $.ui.open({ id: HISTORY_PANE, title: HISTORY_TITLE, closeOnEscape: true })
 
       if (!opened.isPlaced) $.ui.toast(`Панель истории не показана: ${opened.reason}`)
+    }
+    // /btw — вопрос сбоку, мимо переписки. Черновик из поля ввода уходит вопросом сразу,
+    // и окно /btw открывается; пустое поле получает «/btw » — дописать вопрос и Enter.
+    const runBtw = async () => {
+      const draft = (await $.prompt.read()).text
+      const question = draft.trim().replace(/^\/btw(\s+|$)/, '')
+
+      if (!question) {
+        await $.prompt.fill({ text: `/${BTW} ` })
+        return
+      }
+
+      await $.prompt.fill({ text: '' })
+      await $.command.run({ command: BTW, args: question }).catch(async err => {
+        await $.prompt.fill({ text: draft })
+        $.ui.toast(`Не удалось запустить /btw: ${String(err).slice(0, 120)}`)
+      })
     }
     const runCompact = () => void $.command.run({ command: 'compact' }).catch(err => $.ui.toast(`Не удалось запустить /compact: ${String(err).slice(0, 120)}`))
     const runClear = async () => {
@@ -465,6 +475,9 @@ export const register: Register = on => {
             <Text color={delta !== null && delta < 0 ? 'success' : undefined}>{delta === null ? 'ход идёт… · история' : `${signed(delta)} за ход · история`}</Text>
           </Button>
         ) : null}
+        <Button key="context-btw" variant="secondary" onPress={() => void runBtw().catch(() => undefined)}>
+          /btw
+        </Button>
         <Button key="context-compact" variant="secondary" onPress={runCompact}>
           /compact
         </Button>

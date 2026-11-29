@@ -1,4 +1,4 @@
-import { expect, mock, test } from 'claude-code/testing'
+import { expect, test } from 'claude-code/testing'
 
 const BAND = {
   plugin: 'context-meter',
@@ -27,69 +27,6 @@ test('the band shows the fill and a press opens /context', async ($, on) => {
   }
 
   expect(ran).toEqual(['context', 'compact', 'context', 'compact', 'context', 'compact'])
-})
-
-// Пока хук сжатия не вернулся, /context считает старую переписку; новая — после.
-const compactWorld = (on: Parameters<Parameters<typeof test>[1]>[1], before: number, after: number, result: { tokensBefore: number; tokensAfter: number }) => {
-  const logs: string[] = []
-  let total = before
-
-  on('session.start', (_, e) => ({ cwd: e.cwd }))
-  on('session.usage', (_, e) =>
-    e.breakdown
-      ? { value: { startedAt: 0, context: { tokens: before, window: 1000000, percent: 13, breakdown: { totalTokens: total, categories: [] } }, rateLimits: [] } }
-      : { value: { startedAt: 0, context: { tokens: before, window: 1000000, percent: 13 }, rateLimits: [] } },
-  )
-  on('session.compact', () => ((total = after), { messages: [{ role: 'user' as const, text: 'привет', toolUses: [] }], ...result }))
-  on('ui.log', (_, e) => (logs.push(e.text), { value: undefined }))
-  on('ui.render', () => ({ type: 'engine', ref: 0 }) as const)
-
-  return logs
-}
-
-const compact = ($: Parameters<Parameters<typeof test>[1]>[0]) =>
-  $.session.compact({ trigger: 'manual', messages: [{ role: 'user' as const, text: 'привет', toolUses: [] }] })
-
-test('after /compact the line compares /context before and after, and the band shows the new size', async ($, on) => {
-  const clock = mock.clock(on)
-  const logs = compactWorld(on, 130000, 70000, { tokensBefore: 67000, tokensAfter: 7000 })
-
-  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
-  await compact($)
-  expect(logs).toEqual([])
-  await clock.advance(1000)
-
-  expect(logs).toEqual([])
-
-  const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
-
-  expect((await ui.find({ type: 'Text', text: /\/ 1M/ }))?.text).toBe('70K / 1M')
-  expect(await ui.find({ type: 'Text', text: /сжато/ })).toBe(undefined)
-  await ui.unmount()
-})
-
-test('when /context never drops, the saving comes from the compaction itself', async ($, on) => {
-  const clock = mock.clock(on)
-  const logs = compactWorld(on, 140000, 140000, { tokensBefore: 107000, tokensAfter: 20000 })
-
-  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
-  await compact($)
-  await clock.advance(4000)
-  expect(logs).toEqual([])
-  await clock.advance(1000)
-
-  expect(logs).toEqual([])
-})
-
-test('a compaction that saved nothing writes no line', async ($, on) => {
-  const clock = mock.clock(on)
-  const logs = compactWorld(on, 74000, 74000, { tokensBefore: 50000, tokensAfter: 50000 })
-
-  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
-  await compact($)
-  await clock.advance(10000)
-
-  expect(logs).toEqual([])
 })
 
 const HISTORY = {
@@ -218,4 +155,29 @@ test('the pane breaks the context down by category and marks what grew', async (
     expect((await pane.find({ type: 'Text', text: /свободно/ }))?.text).toBe('свободно 900K')
     await pane.unmount()
   }
+})
+
+// /btw: черновик из поля ввода уходит вопросом сразу, пустое поле получает «/btw ».
+test('the /btw button asks the draft at once, or starts /btw in an empty box', async ($, on) => {
+  const ran: string[] = []
+  const filled: string[] = []
+  let draft = 'а что делает session.measure?'
+
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('session.usage', () => ({ value: { startedAt: 0, context: { tokens: 94000, window: 200000, percent: 47 }, rateLimits: [] } }))
+  on('command.run', (_, e) => (ran.push(`${e.command} ${e.args}`), { text: '' }))
+  on('prompt.read', () => ({ value: { text: draft, cursor: draft.length } }))
+  on('prompt.fill', (_, e) => (filled.push(e.text), (draft = e.text), { isFilled: true, text: e.text, cursor: e.text.length }))
+  on('ui.render', () => ({ type: 'engine', ref: 0 }) as const)
+
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+
+  const ui = await $.ui.mount({ ...BAND, surface: 'vscode' })
+
+  await ui.press({ key: 'context-btw' })
+  await ui.press({ key: 'context-btw' })
+  await ui.unmount()
+
+  expect(ran).toEqual(['btw а что делает session.measure?'])
+  expect(filled).toEqual(['', '/btw '])
 })

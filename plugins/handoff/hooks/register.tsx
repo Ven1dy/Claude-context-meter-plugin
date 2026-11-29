@@ -35,7 +35,7 @@ const INITIAL: HandoffData = { tokens: null, window: null, level: 0, flow: null,
 const data = atom({ plugin: 'handoff', key: 'data' } as const, INITIAL)
 
 type Timer = { cancel: () => void }
-type Via = 'start' | 'session.end' | 'timer'
+type Via = 'session.end' | 'timer'
 
 let settings: Record<string, unknown> = {}
 let isWorking = false
@@ -383,13 +383,8 @@ export const register: Register = (on, options) => {
     return next(e)
   })
 
-  on('classic.SessionStart', async ($, e, next) => {
-    if (e.source === 'clear') {
-      $.clock.after(0, () => void seed($, 'start').catch(() => undefined))
-    }
-
-    return next(e)
-  })
+  // Хука на classic.SessionStart нет намеренно: встроенный cc-plugin-sec-default пропускает
+  // его у пользовательских модов всегда. Продолжение после /clear отправляет session.end выше.
 
   on('turn.start', async ($, e, next) => {
     isWorking = true
