@@ -8,13 +8,8 @@ main() {
   local mods=(
     'context-meter|заполнение контекста над полем ввода, история по сообщениям'
     'session-pulse|кэш промпта и лимиты 5ч / неделя, подогрев кэша'
-    'handoff|перенос работы в чистую сессию, /handoff'
-    'blast-radius|карточка перед rm -rf, reset --hard, force push; /deletions'
     'file-links|кликабельные пути к файлам в ответах'
-    'session-folder|папка сессии и ветка git в подвале'
   )
-  # compact-notify шлёт уведомление Windows, на других системах ему нечего делать.
-  case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) mods+=('compact-notify|уведомление Windows о запуске сжатия') ;; esac
 
   local settings="$HOME/.claude/settings.json"
   # Настоящий Python 3: на Windows python3 бывает заглушкой Microsoft Store.
@@ -115,13 +110,13 @@ PY
     fi
   done
 
-  # 4. Те же моды, подключённые раньше папками или хуком, загрузились бы дважды:
+  # 4. Те же моды, подключённые раньше папками, загрузились бы дважды:
   # убираем их из settings.json, остальное не трогаем, прежний файл кладём рядом копией.
   if [ ${#installed[@]} -gt 0 ] && [ -f "$settings" ]; then
     step 'Проверяю старое подключение в ~/.claude/settings.json'
     if [ -z "$py" ]; then
-      if grep -q 'CLAUDE_CODE_PLUGIN_DIRS\|compact-notify' "$settings"; then
-        printf '    %s! Нет python3, чтобы поправить settings.json. Если в CLAUDE_CODE_PLUGIN_DIRS или hooks%s\n' "$yellow" "$c0"
+      if grep -q 'CLAUDE_CODE_PLUGIN_DIRS' "$settings"; then
+        printf '    %s! Нет python3, чтобы поправить settings.json. Если в CLAUDE_CODE_PLUGIN_DIRS%s\n' "$yellow" "$c0"
         printf '    %s  есть эти же моды, уберите их вручную, иначе они загрузятся дважды.%s\n' "$yellow" "$c0"
       fi
     elif out=$(PYTHONIOENCODING=utf-8 "$py" - "$settings" "${installed[@]}" <<'PY' 2>&1
@@ -147,26 +142,6 @@ if dirs:
         env.pop('CLAUDE_CODE_PLUGIN_DIRS', None)
     if not env:
         s.pop('env', None)
-hooks = s.get('hooks')
-if 'compact-notify' in names and isinstance(hooks, dict):
-    for ev in list(hooks):
-        groups = []
-        for g in hooks[ev]:
-            all_ = g.get('hooks', [])
-            inner = [h for h in all_ if 'compact-notify.ps1' not in str(h.get('command', ''))]
-            if len(inner) == len(all_):
-                groups.append(g)
-                continue
-            removed.append('хук %s compact-notify' % ev)
-            if inner:
-                g['hooks'] = inner
-                groups.append(g)
-        if groups:
-            hooks[ev] = groups
-        else:
-            del hooks[ev]
-    if not hooks:
-        s.pop('hooks', None)
 if removed:
     shutil.copy(path, path + '.bak-' + time.strftime('%Y%m%d-%H%M%S'))
     with open(path, 'w', encoding='utf-8') as f:

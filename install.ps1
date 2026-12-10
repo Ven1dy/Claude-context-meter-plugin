@@ -10,11 +10,7 @@ $Market = 'claude-context-meter-plugin'
 $Mods = @(
     @{ Name = 'context-meter';  Text = 'заполнение контекста над полем ввода, история по сообщениям' },
     @{ Name = 'session-pulse';  Text = 'кэш промпта и лимиты 5ч / неделя, подогрев кэша' },
-    @{ Name = 'handoff';        Text = 'перенос работы в чистую сессию, /handoff' },
-    @{ Name = 'blast-radius';   Text = 'карточка перед rm -rf, reset --hard, force push; /deletions' },
-    @{ Name = 'file-links';     Text = 'кликабельные пути к файлам в ответах' },
-    @{ Name = 'session-folder'; Text = 'папка сессии и ветка git в подвале' },
-    @{ Name = 'compact-notify'; Text = 'уведомление Windows о запуске сжатия' }
+    @{ Name = 'file-links';     Text = 'кликабельные пути к файлам в ответах' }
 )
 
 function Say($text, $color = 'Gray') { Write-Host $text -ForegroundColor $color }
@@ -37,8 +33,8 @@ function Get-OldOptions($path, $name) {
     return $opts
 }
 
-# Убирает из settings.json старое подключение установленных модов: папки в CLAUDE_CODE_PLUGIN_DIRS
-# и хук compact-notify.ps1. Остальное не трогает; перед записью кладёт копию рядом. Возвращает, что убрано.
+# Убирает из settings.json старое подключение установленных модов: папки в CLAUDE_CODE_PLUGIN_DIRS.
+# Остальное не трогает; перед записью кладёт копию рядом. Возвращает, что убрано.
 function Remove-OldMods($path, $names) {
     if (-not (Test-Path $path)) { return @() }
     $s = Get-Content $path -Raw -Encoding UTF8 | ConvertFrom-Json
@@ -55,21 +51,6 @@ function Remove-OldMods($path, $names) {
         if ($keep.Count -gt 0) { $s.env.CLAUDE_CODE_PLUGIN_DIRS = $keep -join ';' }
         else { $s.env.PSObject.Properties.Remove('CLAUDE_CODE_PLUGIN_DIRS') }
         if (@($s.env.PSObject.Properties).Count -eq 0) { $s.PSObject.Properties.Remove('env') }
-    }
-
-    if ($names -contains 'compact-notify' -and $s.hooks) {
-        foreach ($ev in @($s.hooks.PSObject.Properties)) {
-            $groups = @()
-            foreach ($g in @($ev.Value)) {
-                $all = @($g.hooks)
-                $inner = @($all | Where-Object { "$($_.command)" -notmatch 'compact-notify\.ps1' })
-                if ($inner.Count -eq $all.Count) { $groups += $g; continue }
-                $removed += "хук $($ev.Name) compact-notify"
-                if ($inner.Count -gt 0) { $g.hooks = $inner; $groups += $g }
-            }
-            if ($groups.Count -gt 0) { $s.hooks.($ev.Name) = $groups } else { $s.hooks.PSObject.Properties.Remove($ev.Name) }
-        }
-        if (@($s.hooks.PSObject.Properties).Count -eq 0) { $s.PSObject.Properties.Remove('hooks') }
     }
 
     if ($removed.Count -gt 0) {
@@ -160,7 +141,7 @@ foreach ($m in $Mods) {
     }
 }
 
-# 4. Те же моды, подключённые раньше папками или хуком, загрузились бы дважды.
+# 4. Те же моды, подключённые раньше папками, загрузились бы дважды.
 if ($installed.Count -gt 0) {
     Step 'Проверяю старое подключение в ~/.claude/settings.json'
     try {
