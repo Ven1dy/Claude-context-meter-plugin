@@ -1,4 +1,5 @@
-export type LinkStyle = 'angle' | 'percent'
+// file: an absolute `file:///` URL, for text the mod draws itself in a `Markdown` element, which links only `https:`, `http:` and `file:`.
+export type LinkStyle = 'angle' | 'percent' | 'file'
 export type StatKind = 'file' | 'dir'
 
 export type Env = {
@@ -12,7 +13,7 @@ export type Candidate = { written: string; path: string }
 export type ResolveMode = 'code' | 'link'
 export type Resolve = (path: string, mode: ResolveMode) => Promise<string | null>
 
-export const OUTSIDE_NOTE = ' *(вне папок сессии)*'
+export const OUTSIDE_NOTE = ' *(поза папками сесії)*'
 export const MAX_TRACKED = 2000
 
 const MAX_CANDIDATE = 260
@@ -78,7 +79,31 @@ export const relative = (from: string, to: string): string | null => {
   return [...Array<string>(a.length - common).fill('..'), ...b.slice(common)].join('/')
 }
 
+export const fileUrl = (file: string) => {
+  const abs = normalize(file)
+  const encoded = encodeURI(abs).replace(/[#?()]/g, c => `%${c.charCodeAt(0).toString(16).toUpperCase()}`)
+
+  return abs.startsWith('/') ? `file://${encoded}` : `file:///${encoded}`
+}
+
+// The absolute path a `file:` URL names; null for any other link.
+export const fileUrlPath = (href: string): string | null => {
+  if (!/^file:/i.test(href)) return null
+
+  let p: string
+
+  try {
+    p = decodeURIComponent(href.replace(/^file:(?:\/\/)?/i, ''))
+  } catch {
+    return null
+  }
+
+  return normalize(/^\/[A-Za-z]:\//.test(p) ? p.slice(1) : p)
+}
+
 export const linkTarget = (file: string, cwd: string, style: LinkStyle, isAbsoluteTarget = false) => {
+  if (style === 'file') return fileUrl(file)
+
   const rel = isAbsoluteTarget ? normalize(file) : (relative(cwd, file) ?? normalize(file))
 
   if (style === 'percent') {
@@ -429,7 +454,7 @@ const rewriteLink = async (piece: Extract<Piece, { type: 'link' }>, options: Opt
 
   options.linked?.(file)
 
-  if (isOutside ? isAbsolute(slashes(path)) : isWorking(path, file, options)) return piece.raw
+  if (options.style !== 'file' && (isOutside ? isAbsolute(slashes(path)) : isWorking(path, file, options))) return piece.raw
 
   return `[${piece.label}](${linkTarget(file, options.cwd, options.style, isOutside)}${piece.rest})`
 }
